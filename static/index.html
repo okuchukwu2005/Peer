@@ -1,0 +1,901 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DSA Study Room</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/themes/prism-tomorrow.min.css" />
+  <style>
+    :root {
+      --bg: #0d1017;
+      --panel: #151923;
+      --panel-2: #1c2230;
+      --border: #2a3142;
+      --text: #e6ebf5;
+      --muted: #8f9bb3;
+      --accent: #5b8cff;
+      --green: #2ecc71;
+      --amber: #f5b942;
+      --danger: #e53935;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, sans-serif;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+    button, select {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button:hover { border-color: #46526e; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    /* Inline participants strip */
+    .roster-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      background: #11151e;
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 8px;
+      border-radius: 999px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      font-size: 12px;
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .dot.tutor { background: var(--amber); }
+    .dot.driver { background: var(--green); }
+    .pill button { padding: 1px 6px; font-size: 11px; border-radius: 999px; }
+
+    /* Mobile view switcher + red unread counter */
+    .mobile-tabs { display: none; border-bottom: 1px solid var(--border); background: var(--panel); }
+    .mobile-tabs button {
+      flex: 1;
+      border: none;
+      border-radius: 0;
+      padding: 11px 10px;
+      background: transparent;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      font-weight: 600;
+    }
+    .mobile-tabs button.active { border-bottom: 2px solid var(--accent); color: #fff; }
+    .unread-badge {
+      display: none;
+      background: var(--danger);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      line-height: 1.1;
+    }
+    .unread-badge.show { display: inline-block; }
+
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 370px;
+      min-height: 0;
+    }
+    .code-col {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      border-right: 1px solid var(--border);
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .status { font-size: 12px; color: var(--muted); }
+
+    /* Synchronized syntax-highlighted editor */
+    .editor-wrap {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      background: #090c12;
+      overflow: hidden;
+    }
+    .editor-wrap pre,
+    .editor-wrap textarea {
+      margin: 0;
+      padding: 14px;
+      width: 100%;
+      height: 100%;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 14.5px;
+      line-height: 1.55;
+      tab-size: 4;
+      white-space: pre;
+      overflow: auto;
+      border: none;
+      outline: none;
+    }
+    .editor-wrap pre {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: transparent !important;
+      z-index: 1;
+    }
+    .editor-wrap code {
+      font-family: inherit !important;
+      font-size: inherit !important;
+      line-height: inherit !important;
+    }
+    .editor-wrap textarea {
+      position: relative;
+      z-index: 2;
+      background: transparent;
+      color: transparent;
+      caret-color: #ffffff;
+      resize: none;
+      -webkit-text-fill-color: transparent;
+    }
+    .editor-wrap textarea:read-only {
+      caret-color: var(--muted);
+      cursor: default;
+    }
+
+    canvas#drawCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 3;
+      pointer-events: none;
+      touch-action: none;
+      cursor: crosshair;
+    }
+    canvas#drawCanvas.active { pointer-events: auto; }
+    button.draw-on {
+      background: #f5b942;
+      border-color: #f5b942;
+      color: #11141d;
+      font-weight: 700;
+    }
+
+    .console {
+      height: 165px;
+      background: #10141d;
+      border-top: 1px solid var(--border);
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      color: #c5d0e6;
+    }
+
+    /* Chat with larger font + left/right alignment */
+    .chat-col {
+      background: var(--panel);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      padding: 12px;
+    }
+    #messages {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .msg-row {
+      display: flex;
+      flex-direction: column;
+      max-width: 84%;
+    }
+    .msg-row.mine {
+      align-self: flex-end;
+      align-items: flex-end;
+    }
+    .msg-row.other {
+      align-self: flex-start;
+      align-items: flex-start;
+    }
+    .msg-meta {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 2px;
+      padding: 0 4px;
+    }
+    .bubble {
+      padding: 10px 14px;
+      border-radius: 14px;
+      font-size: 15.5px;
+      line-height: 1.45;
+      word-break: break-word;
+    }
+    .mine .bubble {
+      background: var(--accent);
+      color: #ffffff;
+      border-bottom-right-radius: 4px;
+    }
+    .other .bubble {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-bottom-left-radius: 4px;
+    }
+    .msg-sys {
+      align-self: center;
+      color: var(--muted);
+      font-style: italic;
+      font-size: 13px;
+      margin: 2px 0;
+    }
+    #chatForm { display: flex; gap: 8px; }
+    #chatInput {
+      flex: 1;
+      min-width: 0;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 15px;
+      outline: none;
+    }
+
+    @media (max-width: 768px) {
+      .mobile-tabs { display: flex; }
+      .workspace { grid-template-columns: 1fr; }
+      .code-col { border-right: none; }
+      .code-col, .chat-col, .console { display: none; }
+      body[data-tab="code"] .code-col { display: flex; }
+      body[data-tab="code"] .console { display: block; height: 140px; }
+      body[data-tab="chat"] .chat-col { display: flex; }
+    }
+
+    #joinOverlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(8, 10, 15, 0.94);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 50;
+    }
+    .join-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      width: 100%;
+      max-width: 340px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .join-card input {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px;
+      font-size: 14px;
+    }
+  </style>
+</head>
+<body data-tab="code">
+  <div id="joinOverlay">
+    <form class="join-card" id="joinForm">
+      <h2 style="margin:0;font-size:18px;">Enter DSA Room</h2>
+      <input id="usernameInput" placeholder="Username" required maxlength="24" autofocus />
+      <button type="submit" class="primary">Join</button>
+    </form>
+  </div>
+
+  <header>
+    <div class="brand">
+      <span>DSA Room</span>
+      <span id="wsStatus" class="status">offline</span>
+    </div>
+    <div class="controls">
+      <button id="micBtn" class="primary">Join Audio</button>
+      <button id="muteBtn" disabled>Mute</button>
+      <button id="reclaimBtn" style="display:none;">Reclaim</button>
+    </div>
+  </header>
+
+  <div class="roster-bar" id="rosterBar"></div>
+
+  <div class="mobile-tabs">
+    <button data-tab-btn="code" class="active">Code & Output</button>
+    <button data-tab-btn="chat">
+      <span>Live Chat</span>
+      <span id="unreadBadge" class="unread-badge"></span>
+    </button>
+  </div>
+
+  <div class="workspace">
+    <main class="code-col">
+      <div class="toolbar">
+        <div class="controls">
+          <select id="langSelect">
+            <option value="javascript">JavaScript</option>
+            <option value="python">Python</option>
+            <option value="php">PHP</option>
+            <option value="c">C</option>
+            <option value="cpp">C++</option>
+            <option value="rust">Rust</option>
+          </select>
+          <button id="runBtn" class="primary">▶ Run</button>
+          <button id="drawBtn">✏️ Draw</button>
+          <button id="clearDrawBtn">Clear Draw</button>
+        </div>
+        <span id="editorStatus" class="status">Connecting...</span>
+      </div>
+      <div class="editor-wrap">
+        <pre id="highlightPre" aria-hidden="true"><code id="highlightCode" class="language-javascript"></code></pre>
+        <textarea id="editor" spellcheck="false" readonly></textarea>
+        <canvas id="drawCanvas"></canvas>
+      </div>
+      <div id="consoleOut" class="console">// JS runs in a Web Worker. Python/PHP CDN runtimes are optional if your connection allows.</div>
+    </main>
+
+    <section class="chat-col">
+      <div id="messages"></div>
+      <form id="chatForm">
+        <input id="chatInput" placeholder="Message room..." autocomplete="off" />
+        <button type="submit" class="primary">Send</button>
+      </form>
+    </section>
+  </div>
+
+  <div id="audioContainer" style="display:none;"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/prism.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-python.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-markup-templating.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-php.min.js"></script>
+ <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-c.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-cpp.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-rust.min.js"></script>
+
+  <script>
+    const rtcConfig = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+    const pcs = new Map();
+    const peers = new Map();
+
+    let ws = null, myId = null, myUsername = "", tutorId = null, driverId = null;
+    let localStream = null, isMuted = false;
+    let unreadCount = 0;
+    let pyodidePromise = null, phpPromise = null;
+
+    const rosterBar = document.getElementById("rosterBar");
+    const wsStatus = document.getElementById("wsStatus");
+    const editor = document.getElementById("editor");
+    const highlightPre = document.getElementById("highlightPre");
+    const highlightCode = document.getElementById("highlightCode");
+    const langSelect = document.getElementById("langSelect");
+    const editorStatus = document.getElementById("editorStatus");
+    const consoleOut = document.getElementById("consoleOut");
+    const messagesEl = document.getElementById("messages");
+    const unreadBadge = document.getElementById("unreadBadge");
+    const micBtn = document.getElementById("micBtn");
+    const muteBtn = document.getElementById("muteBtn");
+    const reclaimBtn = document.getElementById("reclaimBtn");
+
+    const drawCanvas = document.getElementById("drawCanvas");
+    const drawCtx = drawCanvas.getContext("2d");
+    const drawBtn = document.getElementById("drawBtn");
+    const clearDrawBtn = document.getElementById("clearDrawBtn");
+
+	const SUPPORTED_LANGS = ["javascript", "python", "php", "c", "cpp", "rust"];
+
+    let drawMode = false;
+    let isDrawing = false;
+    let strokes = [];
+    let currentStroke = null;
+
+    function isMobileView() {
+      return window.matchMedia("(max-width: 768px)").matches;
+    }
+
+    function updateUnreadBadge() {
+      if (unreadCount > 0) {
+        unreadBadge.textContent = `+${unreadCount}`;
+        unreadBadge.classList.add("show");
+      } else {
+        unreadBadge.textContent = "";
+        unreadBadge.classList.remove("show");
+      }
+    }
+
+    function setActiveTab(tab) {
+      document.body.dataset.tab = tab;
+      document.querySelectorAll("[data-tab-btn]").forEach(b => {
+        b.classList.toggle("active", b.dataset.tabBtn === tab);
+      });
+      if (tab === "chat") {
+        unreadCount = 0;
+        updateUnreadBadge();
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+      } else {
+        requestAnimationFrame(resizeCanvas);
+      }
+    }
+
+    document.querySelectorAll("[data-tab-btn]").forEach(btn => {
+      btn.onclick = () => setActiveTab(btn.dataset.tabBtn);
+    });
+
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+    }
+
+    function renderHighlight() {
+      const lang = langSelect.value;
+      const grammar = Prism.languages[lang] || Prism.languages.javascript;
+      highlightCode.className = `language-${lang}`;
+      highlightCode.innerHTML = Prism.highlight(editor.value, grammar, lang);
+    }
+
+    editor.addEventListener("scroll", () => {
+      highlightPre.scrollTop = editor.scrollTop;
+      highlightPre.scrollLeft = editor.scrollLeft;
+    });
+
+    function addMsg(from, text, { sys = false, mine = false } = {}) {
+      if (sys) {
+        const div = document.createElement("div");
+        div.className = "msg-sys";
+        div.textContent = text;
+        messagesEl.appendChild(div);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+        return;
+      }
+
+      const row = document.createElement("div");
+      row.className = `msg-row ${mine ? "mine" : "other"}`;
+      row.innerHTML = `
+        <div class="msg-meta">${esc(mine ? "You" : from)}</div>
+        <div class="bubble">${esc(text)}</div>
+      `;
+      messagesEl.appendChild(row);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+
+      if (!mine && isMobileView() && document.body.dataset.tab !== "chat") {
+        unreadCount += 1;
+        updateUnreadBadge();
+      }
+    }
+
+    function canDraw() {
+      return Boolean(myId && (myId === driverId || myId === tutorId));
+    }
+
+    function renderRoster() {
+      const list = [{ id: myId, username: `${myUsername} (You)` }, ...peers.values()].filter(p => p.id);
+      rosterBar.innerHTML = list.map(p => {
+        const isTutor = p.id === tutorId;
+        const isDriver = p.id === driverId;
+        const canPass = (myId === driverId || myId === tutorId) && p.id !== driverId;
+        return `
+          <span class="pill">
+            <span class="dot ${isTutor ? "tutor" : ""} ${isDriver ? "driver" : ""}"></span>
+            <span>${esc(p.username)}</span>
+            ${canPass ? `<button data-pass="${p.id}">Pass</button>` : ""}
+          </span>
+        `;
+      }).join("");
+
+      rosterBar.querySelectorAll("button[data-pass]").forEach(b => {
+        b.onclick = () => ws?.send(JSON.stringify({ type: "pass-control", to: b.dataset.pass }));
+      });
+
+      const isDriver = myId && myId === driverId;
+      editor.readOnly = !isDriver;
+      langSelect.disabled = !isDriver;
+      reclaimBtn.style.display = (myId && myId === tutorId && myId !== driverId) ? "inline-block" : "none";
+      const driverName = driverId === myId ? myUsername : (peers.get(driverId)?.username || "someone");
+      if (!drawMode) {
+        editorStatus.textContent = isDriver ? "Editing unlocked" : `Read-only (${driverName})`;
+      }
+
+      const allowedDraw = canDraw();
+      drawBtn.disabled = !allowedDraw;
+      clearDrawBtn.disabled = !allowedDraw;
+      if (!allowedDraw && drawMode) setDrawMode(false);
+    }
+
+    function attachAudio(id, stream) {
+      let el = document.getElementById("audio-" + id);
+      if (!el) {
+        el = document.createElement("audio");
+        el.id = "audio-" + id;
+        el.autoplay = true;
+        document.getElementById("audioContainer").appendChild(el);
+      }
+      el.srcObject = stream;
+    }
+
+    async function createPeer(remoteId, isInitiator) {
+      if (pcs.has(remoteId)) return pcs.get(remoteId);
+      const pc = new RTCPeerConnection(rtcConfig);
+      pcs.set(remoteId, pc);
+      if (localStream) localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+      pc.ontrack = e => attachAudio(remoteId, e.streams[0]);
+      pc.onicecandidate = e => {
+        if (e.candidate && ws?.readyState === 1) {
+          ws.send(JSON.stringify({ type: "ice", from: myId, to: remoteId, candidate: e.candidate }));
+        }
+      };
+      if (isInitiator) {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        ws.send(JSON.stringify({ type: "offer", from: myId, to: remoteId, sdp: offer }));
+      }
+      return pc;
+    }
+
+    function connectWs() {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${proto}//${location.host}/ws`);
+      ws.onopen = () => {
+        wsStatus.textContent = "connected";
+        ws.send(JSON.stringify({ type: "join", username: myUsername }));
+      };
+      ws.onclose = () => {
+        wsStatus.textContent = "reconnecting...";
+        addMsg("", "Connection lost. Reconnecting...", { sys: true });
+        setTimeout(connectWs, 1500);
+      };
+      ws.onmessage = async ev => {
+        const d = JSON.parse(ev.data);
+        if (d.type === "welcome") {
+          myId = d.peer_id; tutorId = d.tutor_id; driverId = d.driver_id;
+          editor.value = d.code || "";
+          langSelect.value = SUPPORTED_LANGS.includes(d.language) ? d.language : "javascript";
+
+          strokes = Array.isArray(d.strokes) ? d.strokes : [];
+          renderHighlight();
+          requestAnimationFrame(resizeCanvas);
+          for (const p of d.peers) { peers.set(p.id, p); await createPeer(p.id, true); }
+          renderRoster();
+        } else if (d.type === "draw-stroke") {
+          strokes.push(d.stroke);
+          redrawAllStrokes();
+        } else if (d.type === "clear-draw") {
+          strokes = [];
+          redrawAllStrokes();
+        } else if (d.type === "peer-joined") {
+          peers.set(d.peer.id, d.peer);
+          addMsg("", `${d.peer.username} joined`, { sys: true });
+          await createPeer(d.peer.id, false);
+          renderRoster();
+        } else if (d.type === "peer-left") {
+          const name = peers.get(d.peer_id)?.username || "Peer";
+          peers.delete(d.peer_id);
+          pcs.get(d.peer_id)?.close(); pcs.delete(d.peer_id);
+          document.getElementById("audio-" + d.peer_id)?.remove();
+          addMsg("", `${name} left`, { sys: true });
+          renderRoster();
+        } else if (d.type === "driver-changed") {
+          driverId = d.driver_id; renderRoster();
+        } else if (d.type === "tutor-changed") {
+          tutorId = d.tutor_id; renderRoster();
+        } else if (d.type === "code-update") {
+          editor.value = d.code;
+          if (SUPPORTED_LANGS.includes(d.language)) langSelect.value = d.language;
+          renderHighlight();
+        } else if (d.type === "chat") {
+          addMsg(d.from, d.text, { mine: d.from === myUsername });
+        } else if (d.type === "offer") {
+          const pc = await createPeer(d.from, false);
+          await pc.setRemoteDescription(new RTCSessionDescription(d.sdp));
+          const ans = await pc.createAnswer();
+          await pc.setLocalDescription(ans);
+          ws.send(JSON.stringify({ type: "answer", from: myId, to: d.from, sdp: ans }));
+        } else if (d.type === "answer") {
+          await pcs.get(d.from)?.setRemoteDescription(new RTCSessionDescription(d.sdp));
+        } else if (d.type === "ice") {
+          await pcs.get(d.from)?.addIceCandidate(new RTCIceCandidate(d.candidate));
+        }
+      };
+    }
+
+    document.getElementById("joinForm").onsubmit = e => {
+      e.preventDefault();
+      myUsername = document.getElementById("usernameInput").value.trim();
+      if (!myUsername) return;
+      document.getElementById("joinOverlay").style.display = "none";
+      connectWs();
+      requestAnimationFrame(resizeCanvas);
+    };
+
+    micBtn.onclick = async () => {
+      localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      micBtn.disabled = true; micBtn.textContent = "Mic On"; muteBtn.disabled = false;
+      for (const [id, pc] of pcs.entries()) {
+        localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        ws.send(JSON.stringify({ type: "offer", from: myId, to: id, sdp: offer }));
+      }
+    };
+
+    muteBtn.onclick = () => {
+      if (!localStream) return;
+      isMuted = !isMuted;
+      localStream.getAudioTracks().forEach(t => t.enabled = !isMuted);
+      muteBtn.textContent = isMuted ? "Unmute" : "Mute";
+      muteBtn.classList.toggle("danger", isMuted);
+    };
+
+    reclaimBtn.onclick = () => ws?.send(JSON.stringify({ type: "reclaim-control" }));
+
+    function resizeCanvas() {
+      const rect = drawCanvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const dpr = window.devicePixelRatio || 1;
+      drawCanvas.width = Math.max(1, Math.floor(rect.width * dpr));
+      drawCanvas.height = Math.max(1, Math.floor(rect.height * dpr));
+      drawCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      redrawAllStrokes();
+    }
+
+    function drawSegment(ctx, p1, p2, w, h, color = "#ff5252", width = 3) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(p1.x * w, p1.y * h);
+      ctx.lineTo(p2.x * w, p2.y * h);
+      ctx.stroke();
+    }
+
+    function redrawAllStrokes() {
+      const rect = drawCanvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      drawCtx.clearRect(0, 0, rect.width, rect.height);
+      for (const s of strokes) {
+        for (let i = 1; i < s.points.length; i++) {
+          drawSegment(drawCtx, s.points[i - 1], s.points[i], rect.width, rect.height, s.color, s.width);
+        }
+      }
+      if (currentStroke && currentStroke.points.length > 1) {
+        for (let i = 1; i < currentStroke.points.length; i++) {
+          drawSegment(drawCtx, currentStroke.points[i - 1], currentStroke.points[i], rect.width, rect.height, currentStroke.color, currentStroke.width);
+        }
+      }
+    }
+
+    function setDrawMode(enabled) {
+      drawMode = Boolean(enabled && canDraw());
+      drawCanvas.classList.toggle("active", drawMode);
+      drawBtn.classList.toggle("draw-on", drawMode);
+      editor.disabled = drawMode;
+      resizeCanvas();
+      if (drawMode) {
+        editorStatus.textContent = "Drawing overlay (typing paused)";
+      } else {
+        renderRoster();
+      }
+    }
+
+    drawBtn.onclick = () => setDrawMode(!drawMode);
+    clearDrawBtn.onclick = () => {
+      if (!canDraw()) return;
+      strokes = [];
+      redrawAllStrokes();
+      if (ws?.readyState === 1) ws.send(JSON.stringify({ type: "clear-draw" }));
+    };
+
+    function normPoint(e) {
+      const rect = drawCanvas.getBoundingClientRect();
+      return {
+        x: Math.min(1, Math.max(0, (e.clientX - rect.left) / Math.max(1, rect.width))),
+        y: Math.min(1, Math.max(0, (e.clientY - rect.top) / Math.max(1, rect.height)))
+      };
+    }
+
+    drawCanvas.addEventListener("pointerdown", e => {
+      if (!drawMode) return;
+      resizeCanvas();
+      drawCanvas.setPointerCapture(e.pointerId);
+      isDrawing = true;
+      currentStroke = { color: "#ff5252", width: 3, points: [normPoint(e)] };
+    });
+
+    drawCanvas.addEventListener("pointermove", e => {
+      if (!isDrawing || !currentStroke) return;
+      const rect = drawCanvas.getBoundingClientRect();
+      const pt = normPoint(e);
+      const prev = currentStroke.points[currentStroke.points.length - 1];
+      currentStroke.points.push(pt);
+      drawSegment(drawCtx, prev, pt, rect.width, rect.height, currentStroke.color, currentStroke.width);
+    });
+
+    function finishStroke() {
+      if (!isDrawing || !currentStroke) return;
+      isDrawing = false;
+      if (currentStroke.points.length > 1) {
+        strokes.push(currentStroke);
+        if (ws?.readyState === 1) {
+          ws.send(JSON.stringify({ type: "draw-stroke", stroke: currentStroke }));
+        }
+      }
+      currentStroke = null;
+    }
+
+    drawCanvas.addEventListener("pointerup", finishStroke);
+    drawCanvas.addEventListener("pointercancel", finishStroke);
+    window.addEventListener("resize", () => requestAnimationFrame(resizeCanvas));
+    requestAnimationFrame(resizeCanvas);
+
+    let syncTimer;
+    function syncCode() {
+      renderHighlight();
+      if (myId !== driverId || !ws || ws.readyState !== 1) return;
+      clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => {
+        ws.send(JSON.stringify({ type: "code-update", code: editor.value, language: langSelect.value }));
+      }, 60);
+    }
+    editor.addEventListener("input", syncCode);
+    langSelect.addEventListener("change", syncCode);
+
+    // --- Browser runners (JS worker + optional CDN Python/PHP) ---
+    function runJs(code) {
+      return new Promise(resolve => {
+        const workerCode = `
+          const logs = [];
+          console.log = (...a) => logs.push(a.map(x => typeof x === "object" ? JSON.stringify(x) : String(x)).join(" "));
+          console.error = (...a) => logs.push("[err] " + a.join(" "));
+          self.onmessage = async (e) => {
+            try {
+              const fn = new Function(e.data);
+              const res = await fn();
+              if (res !== undefined) logs.push(String(res));
+              postMessage(logs.join("\\n") || "(no output)");
+            } catch (err) {
+              postMessage("Error: " + err.message);
+            }
+          };
+        `;
+        const blob = new Blob([workerCode], { type: "application/javascript" });
+        const url = URL.createObjectURL(blob);
+        const w = new Worker(url);
+        const timer = setTimeout(() => { w.terminate(); URL.revokeObjectURL(url); resolve("Timeout (3s)"); }, 3000);
+        w.onmessage = e => { clearTimeout(timer); w.terminate(); URL.revokeObjectURL(url); resolve(e.data); };
+        w.postMessage(code);
+      });
+    }
+
+    async function runPython(code) {
+      if (!pyodidePromise) {
+        pyodidePromise = (async () => {
+          if (!window.loadPyodide) {
+            await new Promise((res, rej) => {
+              const s = document.createElement("script");
+              s.src = "https://cdn.jsdelivr.net/npm/pyodide@0.26.1/pyodide.js";
+              s.onload = res; s.onerror = () => rej(new Error("Pyodide CDN failed to load"));
+              document.head.appendChild(s);
+            });
+          }
+          return window.loadPyodide({ indexURL: "https://cdn.jsdelivr.net/npm/pyodide@0.26.1/" });
+        })().catch(err => { pyodidePromise = null; throw err; });
+      }
+      const py = await pyodidePromise;
+      let out = "";
+      py.setStdout({ batched: txt => { out += txt + "\n"; } });
+      py.setStderr({ batched: txt => { out += "[stderr] " + txt + "\n"; } });
+      const ret = await py.runPythonAsync(code);
+      if (ret !== undefined) out += String(ret) + "\n";
+      return out.trim() || "(no output)";
+    }
+
+    async function runPhp(code) {
+      if (!phpPromise) {
+        phpPromise = (async () => {
+          const mod = await import("https://cdn.jsdelivr.net/npm/php-wasm@0.2.0/PhpWeb.mjs");
+          const php = new mod.PhpWeb();
+          await new Promise((res, rej) => {
+            php.addEventListener("ready", res, { once: true });
+            setTimeout(() => rej(new Error("php-wasm timed out")), 15000);
+          });
+          return php;
+        })().catch(err => { phpPromise = null; throw err; });
+      }
+      const php = await phpPromise;
+      let out = "";
+      const onOut = e => { out += (e.detail || []).join(""); };
+      php.addEventListener("output", onOut);
+      const src = code.trim().startsWith("<?") ? code : `<?php\n${code}\n`;
+      await php.run(src);
+      php.removeEventListener("output", onOut);
+      return out.trim() || "(no output)";
+    }
+
+    async function runRemote(language, code) {
+      const res = await fetch("/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ language, code, stdin: "" })
+      });
+      const data = await res.json();
+      return data.output ?? "(no output)";
+    }
+
+    document.getElementById("runBtn").onclick = async () => {
+      const lang = langSelect.value;
+      const code = editor.value;
+      consoleOut.textContent = `Running ${lang}...`;
+      try {
+      // 4. Run handler
+      if (lang === "javascript") consoleOut.textContent = await runJs(code);
+      else if (lang === "python") consoleOut.textContent = await runPython(code);
+      else if (lang === "php") consoleOut.textContent = await runPhp(code);
+      else if (lang === "c" || lang === "cpp" || lang === "rust") consoleOut.textContent = await runRemote(lang, code);
+      } catch (err) {
+        consoleOut.textContent = "Runner note: " + (err?.message || err);
+      }
+    };
+
+    document.getElementById("chatForm").onsubmit = e => {
+      e.preventDefault();
+      const input = document.getElementById("chatInput");
+      const text = input.value.trim();
+      if (!text) return;
+      if (!ws || ws.readyState !== 1) {
+        addMsg("", "Chat is not connected yet.", { sys: true });
+        return;
+      }
+      ws.send(JSON.stringify({ type: "chat", from: myUsername || "Anon", text, timestamp: Date.now() }));
+      input.value = "";
+    };
+  </script>
+</body>
+</html>
