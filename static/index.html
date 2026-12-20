@@ -411,6 +411,17 @@
     let localStream = null, isMuted = false;
     let unreadCount = 0;
     let pyodidePromise = null, phpPromise = null;
+    let reconnectTimer = null;
+
+    function cleanupConnections() {
+      for (const [, pc] of pcs.entries()) {
+        try { pc.close(); } catch {}
+      }
+      pcs.clear();
+      peers.clear();
+      document.getElementById("audioContainer").innerHTML = "";
+    }
+
 
     const rosterBar = document.getElementById("rosterBar");
     const wsStatus = document.getElementById("wsStatus");
@@ -516,7 +527,13 @@
     }
 
     function renderRoster() {
-      const list = [{ id: myId, username: `${myUsername} (You)` }, ...peers.values()].filter(p => p.id);
+    const byId = new Map();
+    if (myId) byId.set(myId, { id: myId, username: `${myUsername} (You)` });
+    for (const [id, p] of peers.entries()) {
+      if (id && id !== myId) byId.set(id, p);
+    }
+    const list = [...byId.values()];
+    
       rosterBar.innerHTML = list.map(p => {
         const isTutor = p.id === tutorId;
         const isDriver = p.id === driverId;
@@ -580,6 +597,14 @@
     }
 
     function connectWs() {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       ws = new WebSocket(`${proto}//${location.host}/ws`);
       ws.onopen = () => {
@@ -589,11 +614,18 @@
       ws.onclose = () => {
         wsStatus.textContent = "reconnecting...";
         addMsg("", "Connection lost. Reconnecting...", { sys: true });
-        setTimeout(connectWs, 1500);
+        ws = null;
+        if (!reconnectTimer) {
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            connectWs();
+          }, 1500);
+        }
       };
       ws.onmessage = async ev => {
         const d = JSON.parse(ev.data);
         if (d.type === "welcome") {
+          cleanupConnections();
           myId = d.peer_id; tutorId = d.tutor_id; driverId = d.driver_id;
           editor.value = d.code || "";
           langSelect.value = SUPPORTED_LANGS.includes(d.language) ? d.language : "javascript";
@@ -601,7 +633,12 @@
           strokes = Array.isArray(d.strokes) ? d.strokes : [];
           renderHighlight();
           requestAnimationFrame(resizeCanvas);
-          for (const p of d.peers) { peers.set(p.id, p); await createPeer(p.id, true); }
+          for (const p of (d.peers || [])) {
+            if (p.id && p.id !== myId) {
+              peers.set(p.id, p);
+              await createPeer(p.id, true);
+            }
+          }
           renderRoster();
         } else if (d.type === "draw-stroke") {
           strokes.push(d.stroke);
@@ -610,8 +647,12 @@
           strokes = [];
           redrawAllStrokes();
         } else if (d.type === "peer-joined") {
+          if (!d.peer?.id || d.peer.id === myId) return;
+          const alreadyThere = peers.has(d.peer.id);
           peers.set(d.peer.id, d.peer);
-          addMsg("", `${d.peer.username} joined`, { sys: true });
+          if (!alreadyThere) {
+            addMsg("", `${d.peer.username} joined`, { sys: true });
+          }
           await createPeer(d.peer.id, false);
           renderRoster();
         } else if (d.type === "peer-left") {
@@ -644,6 +685,7 @@
         }
       };
     }
+
 
     document.getElementById("joinForm").onsubmit = e => {
       e.preventDefault();
