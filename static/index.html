@@ -528,10 +528,10 @@
       }
     }
 
-    function canDraw() {
-      return Boolean(myId && (myId === driverId || myId === tutorId));
-    }
-
+	function canDraw() {
+	  return Boolean(myId);
+	}
+	
     function renderRoster() {
     const byId = new Map();
     if (myId) byId.set(myId, { id: myId, username: `${myUsername} (You)` });
@@ -782,12 +782,13 @@
     }
 
     drawBtn.onclick = () => setDrawMode(!drawMode);
+    
     clearDrawBtn.onclick = () => {
-      if (!canDraw()) return;
       strokes = [];
       redrawAllStrokes();
       if (ws?.readyState === 1) ws.send(JSON.stringify({ type: "clear-draw" }));
     };
+    
 
     function normPoint(e) {
       const rect = drawCanvas.getBoundingClientRect();

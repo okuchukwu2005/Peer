@@ -472,30 +472,24 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             broadcast(&room, payload).await;
                         }
                     }
+
                     SignalMessage::DrawStroke { stroke } => {
                         let mut room = state.room.write().await;
-                        if room.driver_id.as_deref() == Some(peer_id.as_str())
-                            || room.tutor_id.as_deref() == Some(peer_id.as_str())
-                        {
-                            room.strokes.push(stroke.clone());
-                            let payload = serde_json::json!({
-                                "type": "draw-stroke",
-                                "stroke": stroke
-                            })
-                            .to_string();
-                            broadcast(&room, payload).await;
-                        }
+                        room.strokes.push(stroke.clone());
+                        let payload = serde_json::json!({
+                            "type": "draw-stroke",
+                            "stroke": stroke
+                        })
+                        .to_string();
+                        broadcast(&room, payload).await;
                     }
                     SignalMessage::ClearDraw => {
                         let mut room = state.room.write().await;
-                        if room.driver_id.as_deref() == Some(peer_id.as_str())
-                            || room.tutor_id.as_deref() == Some(peer_id.as_str())
-                        {
-                            room.strokes.clear();
-                            let payload = serde_json::json!({ "type": "clear-draw" }).to_string();
-                            broadcast(&room, payload).await;
-                        }
+                        room.strokes.clear();
+                        let payload = serde_json::json!({ "type": "clear-draw" }).to_string();
+                        broadcast(&room, payload).await;
                     }
+                    
 
                     SignalMessage::RunOutput { by, language, output } => {
                         let mut room = state.room.write().await;
