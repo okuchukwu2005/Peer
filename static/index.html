@@ -4,7 +4,21 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>DSA Study Room</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/themes/prism-tomorrow.min.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "codemirror": "https://esm.sh/codemirror@6.0.1?external=@codemirror/state",
+      "@codemirror/state": "https://esm.sh/@codemirror/state@6.4.1",
+      "@codemirror/view": "https://esm.sh/@codemirror/view?external=@codemirror/state",
+      "@codemirror/theme-one-dark": "https://esm.sh/@codemirror/theme-one-dark?external=@codemirror/state",
+      "@codemirror/lang-javascript": "https://esm.sh/@codemirror/lang-javascript?external=@codemirror/state",
+      "@codemirror/lang-python": "https://esm.sh/@codemirror/lang-python?external=@codemirror/state",
+      "@codemirror/lang-php": "https://esm.sh/@codemirror/lang-php?external=@codemirror/state",
+      "@codemirror/lang-cpp": "https://esm.sh/@codemirror/lang-cpp?external=@codemirror/state",
+      "@codemirror/lang-rust": "https://esm.sh/@codemirror/lang-rust?external=@codemirror/state"
+    }
+  }
+  </script>
   <style>
     :root {
       --bg: #0d1017;
@@ -133,7 +147,7 @@
     }
     .status { font-size: 12px; color: var(--muted); }
 
-    /* Synchronized syntax-highlighted editor */
+    /* CodeMirror 6 container */
     .editor-wrap {
       position: relative;
       flex: 1;
@@ -141,45 +155,19 @@
       background: #090c12;
       overflow: hidden;
     }
-    .editor-wrap pre,
-    .editor-wrap textarea {
-      margin: 0;
-      padding: 14px;
-      width: 100%;
+    #cmHost {
       height: 100%;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 14.5px;
-      line-height: 1.55;
-      tab-size: 4;
-      white-space: pre;
-      overflow: auto;
-      border: none;
-      outline: none;
+      width: 100%;
     }
-    .editor-wrap pre {
-      position: absolute;
-      inset: 0;
-      pointer-events: none;
-      background: transparent !important;
-      z-index: 1;
-    }
-    .editor-wrap code {
-      font-family: inherit !important;
-      font-size: inherit !important;
-      line-height: inherit !important;
-    }
-    .editor-wrap textarea {
+    .editor-wrap .cm-editor {
       position: relative;
       z-index: 2;
-      background: transparent;
-      color: transparent;
-      caret-color: #ffffff;
-      resize: none;
-      -webkit-text-fill-color: transparent;
+      height: 100%;
+      font-size: 14.5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
-    .editor-wrap textarea:read-only {
-      caret-color: var(--muted);
-      cursor: default;
+    .editor-wrap .cm-scroller {
+      overflow: auto;
     }
 
     canvas#drawCanvas {
@@ -376,8 +364,7 @@
         <span id="editorStatus" class="status">Connecting...</span>
       </div>
       <div class="editor-wrap">
-        <pre id="highlightPre" aria-hidden="true"><code id="highlightCode" class="language-javascript"></code></pre>
-        <textarea id="editor" spellcheck="false" readonly></textarea>
+        <div id="cmHost"></div>
         <canvas id="drawCanvas"></canvas>
       </div>
       <div id="consoleOut" class="console">// JS runs in a Web Worker. Python/PHP CDN runtimes are optional if your connection allows.</div>
@@ -394,15 +381,16 @@
 
   <div id="audioContainer" style="display:none;"></div>
 
-  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/prism.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-python.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-markup-templating.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-php.min.js"></script>
- <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-c.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-cpp.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-rust.min.js"></script>
+  <script type="module">
+    import { basicSetup, EditorView } from "codemirror";
+    import { Compartment, EditorState } from "@codemirror/state";
+    import { oneDark } from "@codemirror/theme-one-dark";
+    import { javascript } from "@codemirror/lang-javascript";
+    import { python } from "@codemirror/lang-python";
+    import { php } from "@codemirror/lang-php";
+    import { cpp } from "@codemirror/lang-cpp";
+    import { rust } from "@codemirror/lang-rust";
 
-  <script>
     const rtcConfig = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
     const pcs = new Map();
     const peers = new Map();
@@ -422,12 +410,8 @@
       document.getElementById("audioContainer").innerHTML = "";
     }
 
-
     const rosterBar = document.getElementById("rosterBar");
     const wsStatus = document.getElementById("wsStatus");
-    const editor = document.getElementById("editor");
-    const highlightPre = document.getElementById("highlightPre");
-    const highlightCode = document.getElementById("highlightCode");
     const langSelect = document.getElementById("langSelect");
     const editorStatus = document.getElementById("editorStatus");
     const consoleOut = document.getElementById("consoleOut");
@@ -442,12 +426,68 @@
     const drawBtn = document.getElementById("drawBtn");
     const clearDrawBtn = document.getElementById("clearDrawBtn");
 
-	const SUPPORTED_LANGS = ["javascript", "python", "php", "c", "cpp", "rust"];
+    const SUPPORTED_LANGS = ["javascript", "python", "php", "c", "cpp", "rust"];
 
     let drawMode = false;
     let isDrawing = false;
     let strokes = [];
     let currentStroke = null;
+
+    // --- CodeMirror 6 setup ---
+    const langCompartment = new Compartment();
+    const readOnlyCompartment = new Compartment();
+
+    function getLangExt(lang) {
+      if (lang === "python") return python();
+      if (lang === "php") return php();
+      if (lang === "c" || lang === "cpp") return cpp();
+      if (lang === "rust") return rust();
+      return javascript();
+    }
+
+    let isApplyingRemote = false;
+
+    const cmView = new EditorView({
+      doc: "",
+      extensions: [
+        basicSetup,
+        oneDark,
+        langCompartment.of(getLangExt("javascript")),
+        readOnlyCompartment.of(EditorState.readOnly.of(true)),
+        EditorView.updateListener.of(update => {
+          if (update.docChanged && !isApplyingRemote) {
+            syncCode();
+          }
+        }),
+      ],
+      parent: document.getElementById("cmHost"),
+    });
+
+    function getCode() {
+      return cmView.state.doc.toString();
+    }
+
+    function setCode(newCode) {
+      const cur = getCode();
+      if (cur === newCode) return;
+      isApplyingRemote = true;
+      cmView.dispatch({
+        changes: { from: 0, to: cur.length, insert: newCode }
+      });
+      isApplyingRemote = false;
+    }
+
+    function setEditorLang(lang) {
+      cmView.dispatch({
+        effects: langCompartment.reconfigure(getLangExt(lang))
+      });
+    }
+
+    function setEditorReadOnly(ro) {
+      cmView.dispatch({
+        effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(ro))
+      });
+    }
 
     function isMobileView() {
       return window.matchMedia("(max-width: 768px)").matches;
@@ -485,23 +525,9 @@
       return String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
     }
 
-    function renderHighlight() {
-      const lang = langSelect.value;
-      const grammar = Prism.languages[lang] || Prism.languages.javascript;
-      highlightCode.className = `language-${lang}`;
-      highlightCode.innerHTML = Prism.highlight(editor.value, grammar, lang);
+    function renderConsoleRun(by, language, output) {
+      consoleOut.textContent = output;
     }
-
-    editor.addEventListener("scroll", () => {
-      highlightPre.scrollTop = editor.scrollTop;
-      highlightPre.scrollLeft = editor.scrollLeft;
-    });
-    
-	function renderConsoleRun(by, language, output) {
-	  consoleOut.textContent = output;
-	}
-	
-
 
     function addMsg(from, text, { sys = false, mine = false } = {}) {
       if (sys) {
@@ -528,18 +554,18 @@
       }
     }
 
-	function canDraw() {
-	  return Boolean(myId);
-	}
-	
-    function renderRoster() {
-    const byId = new Map();
-    if (myId) byId.set(myId, { id: myId, username: `${myUsername} (You)` });
-    for (const [id, p] of peers.entries()) {
-      if (id && id !== myId) byId.set(id, p);
+    function canDraw() {
+      return Boolean(myId);
     }
-    const list = [...byId.values()];
-    
+
+    function renderRoster() {
+      const byId = new Map();
+      if (myId) byId.set(myId, { id: myId, username: `${myUsername} (You)` });
+      for (const [id, p] of peers.entries()) {
+        if (id && id !== myId) byId.set(id, p);
+      }
+      const list = [...byId.values()];
+
       rosterBar.innerHTML = list.map(p => {
         const isTutor = p.id === tutorId;
         const isDriver = p.id === driverId;
@@ -558,7 +584,7 @@
       });
 
       const isDriver = myId && myId === driverId;
-      editor.readOnly = !isDriver;
+      setEditorReadOnly(!isDriver);
       langSelect.disabled = !isDriver;
       reclaimBtn.style.display = (myId && myId === tutorId && myId !== driverId) ? "inline-block" : "none";
       const driverName = driverId === myId ? myUsername : (peers.get(driverId)?.username || "someone");
@@ -633,11 +659,12 @@
         if (d.type === "welcome") {
           cleanupConnections();
           myId = d.peer_id; tutorId = d.tutor_id; driverId = d.driver_id;
-          editor.value = d.code || "";
-          langSelect.value = SUPPORTED_LANGS.includes(d.language) ? d.language : "javascript";
+          const lang = SUPPORTED_LANGS.includes(d.language) ? d.language : "javascript";
+          langSelect.value = lang;
+          setEditorLang(lang);
+          setCode(d.code || "");
 
           strokes = Array.isArray(d.strokes) ? d.strokes : [];
-          renderHighlight();
           requestAnimationFrame(resizeCanvas);
           for (const p of (d.peers || [])) {
             if (p.id && p.id !== myId) {
@@ -649,7 +676,6 @@
           if (d.last_output) {
             renderConsoleRun(d.last_output.by, d.last_output.language, d.last_output.output);
           }
-          
         } else if (d.type === "draw-stroke") {
           strokes.push(d.stroke);
           redrawAllStrokes();
@@ -677,16 +703,17 @@
         } else if (d.type === "tutor-changed") {
           tutorId = d.tutor_id; renderRoster();
         } else if (d.type === "code-update") {
-          editor.value = d.code;
-          if (SUPPORTED_LANGS.includes(d.language)) langSelect.value = d.language;
-          renderHighlight();
+          if (d.from === myId || myId === driverId) return;
+          setCode(d.code);
+          if (SUPPORTED_LANGS.includes(d.language)) {
+            langSelect.value = d.language;
+            setEditorLang(d.language);
+          }
         } else if (d.type === "chat") {
           addMsg(d.from, d.text, { mine: d.from === myUsername });
         } else if (d.type === "run-output") {
           renderConsoleRun(d.by, d.language, d.output);
-        }
-        
-         else if (d.type === "offer") {
+        } else if (d.type === "offer") {
           const pc = await createPeer(d.from, false);
           await pc.setRemoteDescription(new RTCSessionDescription(d.sdp));
           const ans = await pc.createAnswer();
@@ -699,7 +726,6 @@
         }
       };
     }
-
 
     document.getElementById("joinForm").onsubmit = e => {
       e.preventDefault();
@@ -772,23 +798,21 @@
       drawMode = Boolean(enabled && canDraw());
       drawCanvas.classList.toggle("active", drawMode);
       drawBtn.classList.toggle("draw-on", drawMode);
-      editor.disabled = drawMode;
       resizeCanvas();
       if (drawMode) {
-        editorStatus.textContent = "Drawing overlay (typing paused)";
+        editorStatus.textContent = "Drawing overlay (click Draw to stop)";
       } else {
         renderRoster();
       }
     }
 
     drawBtn.onclick = () => setDrawMode(!drawMode);
-    
+
     clearDrawBtn.onclick = () => {
       strokes = [];
       redrawAllStrokes();
       if (ws?.readyState === 1) ws.send(JSON.stringify({ type: "clear-draw" }));
     };
-    
 
     function normPoint(e) {
       const rect = drawCanvas.getBoundingClientRect();
@@ -834,15 +858,17 @@
 
     let syncTimer;
     function syncCode() {
-      renderHighlight();
       if (myId !== driverId || !ws || ws.readyState !== 1) return;
       clearTimeout(syncTimer);
       syncTimer = setTimeout(() => {
-        ws.send(JSON.stringify({ type: "code-update", code: editor.value, language: langSelect.value }));
+        ws.send(JSON.stringify({ type: "code-update", code: getCode(), language: langSelect.value }));
       }, 60);
     }
-    editor.addEventListener("input", syncCode);
-    langSelect.addEventListener("change", syncCode);
+
+    langSelect.addEventListener("change", () => {
+      setEditorLang(langSelect.value);
+      syncCode();
+    });
 
     // --- Browser runners (JS worker + optional CDN Python/PHP) ---
     function runJs(code) {
@@ -926,32 +952,32 @@
       return data.output ?? "(no output)";
     }
 
-document.getElementById("runBtn").onclick = async () => {
-  const lang = langSelect.value;
-  const code = editor.value;
-  const runnerName = myUsername || "Anon";
-  consoleOut.textContent = `Running ${lang}...`;
-  let output = "";
-  try {
-    if (lang === "javascript") output = await runJs(code);
-    else if (lang === "python") output = await runPython(code);
-    else if (lang === "php") output = await runPhp(code);
-    else if (lang === "c" || lang === "cpp" || lang === "rust") output = await runRemote(lang, code);
-  } catch (err) {
-    output = "Runner note: " + (err?.message || err);
-  }
+    document.getElementById("runBtn").onclick = async () => {
+      const lang = langSelect.value;
+      const code = getCode();
+      const runnerName = myUsername || "Anon";
+      consoleOut.textContent = `Running ${lang}...`;
+      let output = "";
+      try {
+        if (lang === "javascript") output = await runJs(code);
+        else if (lang === "python") output = await runPython(code);
+        else if (lang === "php") output = await runPhp(code);
+        else if (lang === "c" || lang === "cpp" || lang === "rust") output = await runRemote(lang, code);
+      } catch (err) {
+        output = "Runner note: " + (err?.message || err);
+      }
 
-  if (ws && ws.readyState === 1) {
-    ws.send(JSON.stringify({
-      type: "run-output",
-      by: runnerName,
-      language: lang,
-      output
-    }));
-  } else {
-    renderConsoleRun(runnerName, lang, output);
-  }
-};
+      if (ws && ws.readyState === 1) {
+        ws.send(JSON.stringify({
+          type: "run-output",
+          by: runnerName,
+          language: lang,
+          output
+        }));
+      } else {
+        renderConsoleRun(runnerName, lang, output);
+      }
+    };
 
     document.getElementById("chatForm").onsubmit = e => {
       e.preventDefault();
