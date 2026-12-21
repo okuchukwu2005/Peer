@@ -31,6 +31,7 @@ struct RoomState {
     code: String,
     language: String,
     strokes: Vec<serde_json::Value>,
+    last_output: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Default)]
@@ -91,6 +92,12 @@ enum SignalMessage {
     PassControl { to: String },
     #[serde(rename = "reclaim-control")]
     ReclaimControl,
+    #[serde(rename = "run-output")]
+    RunOutput {
+        by: String,
+        language: String,
+        output: String,
+    },
 }
 
 #[tokio::main]
@@ -364,9 +371,11 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                 "driver_id": room.driver_id,
                                 "code": room.code,
                                 "language": room.language,
-                                "strokes": room.strokes
+                                "strokes": room.strokes,
+                                "last_output": room.last_output
                             })
                             .to_string();
+                            
 
                             let role_msgs = vec![
                                 serde_json::json!({
@@ -487,6 +496,30 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             broadcast(&room, payload).await;
                         }
                     }
+
+                    SignalMessage::RunOutput { by, language, output } => {
+                        let mut room = state.room.write().await;
+                        let sender_name = room
+                            .peers
+                            .get(&peer_id)
+                            .map(|(name, _)| name.clone())
+                            .unwrap_or(by);
+                        let entry = serde_json::json!({
+                            "by": sender_name,
+                            "language": language,
+                            "output": output
+                        });
+                        room.last_output = Some(entry);
+                        let payload = serde_json::json!({
+                            "type": "run-output",
+                            "by": sender_name,
+                            "language": language,
+                            "output": output
+                        })
+                        .to_string();
+                        broadcast(&room, payload).await;
+                    }
+                    
                 }
             }
         }

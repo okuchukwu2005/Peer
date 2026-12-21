@@ -496,6 +496,12 @@
       highlightPre.scrollTop = editor.scrollTop;
       highlightPre.scrollLeft = editor.scrollLeft;
     });
+    
+	function renderConsoleRun(by, language, output) {
+	  consoleOut.textContent = output;
+	}
+	
+
 
     function addMsg(from, text, { sys = false, mine = false } = {}) {
       if (sys) {
@@ -640,6 +646,10 @@
             }
           }
           renderRoster();
+          if (d.last_output) {
+            renderConsoleRun(d.last_output.by, d.last_output.language, d.last_output.output);
+          }
+          
         } else if (d.type === "draw-stroke") {
           strokes.push(d.stroke);
           redrawAllStrokes();
@@ -672,7 +682,11 @@
           renderHighlight();
         } else if (d.type === "chat") {
           addMsg(d.from, d.text, { mine: d.from === myUsername });
-        } else if (d.type === "offer") {
+        } else if (d.type === "run-output") {
+          renderConsoleRun(d.by, d.language, d.output);
+        }
+        
+         else if (d.type === "offer") {
           const pc = await createPeer(d.from, false);
           await pc.setRemoteDescription(new RTCSessionDescription(d.sdp));
           const ans = await pc.createAnswer();
@@ -911,20 +925,32 @@
       return data.output ?? "(no output)";
     }
 
-    document.getElementById("runBtn").onclick = async () => {
-      const lang = langSelect.value;
-      const code = editor.value;
-      consoleOut.textContent = `Running ${lang}...`;
-      try {
-      // 4. Run handler
-      if (lang === "javascript") consoleOut.textContent = await runJs(code);
-      else if (lang === "python") consoleOut.textContent = await runPython(code);
-      else if (lang === "php") consoleOut.textContent = await runPhp(code);
-      else if (lang === "c" || lang === "cpp" || lang === "rust") consoleOut.textContent = await runRemote(lang, code);
-      } catch (err) {
-        consoleOut.textContent = "Runner note: " + (err?.message || err);
-      }
-    };
+document.getElementById("runBtn").onclick = async () => {
+  const lang = langSelect.value;
+  const code = editor.value;
+  const runnerName = myUsername || "Anon";
+  consoleOut.textContent = `Running ${lang}...`;
+  let output = "";
+  try {
+    if (lang === "javascript") output = await runJs(code);
+    else if (lang === "python") output = await runPython(code);
+    else if (lang === "php") output = await runPhp(code);
+    else if (lang === "c" || lang === "cpp" || lang === "rust") output = await runRemote(lang, code);
+  } catch (err) {
+    output = "Runner note: " + (err?.message || err);
+  }
+
+  if (ws && ws.readyState === 1) {
+    ws.send(JSON.stringify({
+      type: "run-output",
+      by: runnerName,
+      language: lang,
+      output
+    }));
+  } else {
+    renderConsoleRun(runnerName, lang, output);
+  }
+};
 
     document.getElementById("chatForm").onsubmit = e => {
       e.preventDefault();
