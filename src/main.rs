@@ -10,11 +10,18 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::{mpsc, RwLock};
 use uuid::Uuid;
 
 type Tx = mpsc::UnboundedSender<Message>;
+
+const JOIN_ALERT_COOLDOWN: Duration = Duration::from_secs(120);
+const RUN_ALERT_COOLDOWN: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -47,6 +54,7 @@ struct RoomState {
     last_output: Option<serde_json::Value>,
     mode: RoomMode,
     room_code: Option<String>,
+    alert_cooldowns: HashMap<String, Instant>,
 }
 
 impl RoomState {
@@ -67,6 +75,24 @@ impl RoomState {
             peers: self.peer_list(),
         }
     }
+
+    fn should_alert(&mut self, key: &str, cooldown: Duration) -> bool {
+        let now = Instant::now();
+        if let Some(prev) = self.alert_cooldowns.get(key) {
+            if now.duration_since(*prev) < cooldown {
+                return false;
+            }
+        }
+        self.alert_cooldowns.insert(key.to_string(), now);
+        true
+    }
+}
+
+#[derive(Clone)]
+struct NtfyConfig {
+    server: String,
+    topic: String,
+    token: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -74,6 +100,8 @@ struct AppState {
     room: Arc<RwLock<RoomState>>,
     http: reqwest::Client,
     admin_password: Option<String>,
+    ntfy: Option<NtfyConfig>,
+    co_leads: HashSet<String>,
 }
 
 #[derive(Serialize)]
@@ -168,6 +196,72 @@ fn starter_code() -> String {
     "// Tutor starts with editor control.\nfunction twoSum(nums, target) {\n  const map = new Map();\n  for (let i = 0; i < nums.length; i++) {\n    const need = target - nums[i];\n    if (map.has(need)) return [map.get(need), i];\n    map.set(nums[i], i);\n  }\n}\nconsole.log(twoSum([2, 7, 11, 15], 9));\n".to_string()
 }
 
+fn load_ntfy_config() -> Option<NtfyConfig> {
+    let topic = std::env::var("NTFY_TOPIC").ok()?.trim().to_string();
+    if topic.is_empty() {
+        return None;
+    }
+    let server = std::env::var("NTFY_SERVER")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "https://ntfy.sh".to_string());
+    let token = std::env::var("NTFY_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    Some(NtfyConfig {
+        server,
+        topic,
+        token,
+    })
+}
+
+fn load_co_leads() -> HashSet<String> {
+    std::env::var("CO_LEADS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn mode_label(mode: RoomMode) -> &'static str {
+    match mode {
+        RoomMode::Open => "open",
+        RoomMode::Code => "code",
+        RoomMode::Locked => "locked",
+    }
+}
+
+fn send_ntfy_alert(
+    http: reqwest::Client,
+    cfg: Option<NtfyConfig>,
+    title: &'static str,
+    priority: &'static str,
+    tags: &'static str,
+    body: String,
+) {
+    let Some(cfg) = cfg else {
+        return;
+    };
+    tokio::spawn(async move {
+        let url = format!("{}/{}", cfg.server, cfg.topic);
+        let mut req = http
+            .post(url)
+            .header("Title", title)
+            .header("Priority", priority)
+            .header("Tags", tags)
+            .body(body);
+        if let Some(tok) = cfg.token {
+            req = req.bearer_auth(tok);
+        }
+        if let Err(e) = req.send().await {
+            tracing::warn!("ntfy alert failed: {e}");
+        }
+    });
+}
+
 #[tokio::main]
 async fn main() {
     dotenvy::dotenv().ok();
@@ -183,10 +277,17 @@ async fn main() {
         tracing::warn!("ADMIN_PASSWORD is not set; /api/admin/* endpoints will return 401.");
     }
 
+    let ntfy = load_ntfy_config();
+    if ntfy.is_none() {
+        tracing::info!("ntfy alerts disabled (NTFY_TOPIC not set).");
+    }
+
     let state = AppState {
         room: Arc::new(RwLock::new(RoomState::default())),
         http: reqwest::Client::new(),
         admin_password,
+        ntfy,
+        co_leads: load_co_leads(),
     };
 
     {
@@ -263,8 +364,7 @@ async fn admin_set_mode(
     Json(req): Json<ModeRequest>,
 ) -> Result<Json<AdminStateResponse>, StatusCode> {
     check_admin_auth(&headers, &state)?;
-    let room = state.room.write().await;
-    let mut room = room;
+    let mut room = state.room.write().await;
     room.mode = req.mode;
     let snapshot = room.admin_snapshot();
     broadcast(
@@ -366,19 +466,44 @@ async fn run_handler(
     let supplied_code = req.room_code.as_deref().or(header_code.as_deref());
 
     {
-        let room = state.room.read().await;
+        let mut room = state.room.write().await;
         if !code_matches(&room, supplied_code) {
-            let message = match room.mode {
-                RoomMode::Locked => "Room is currently locked.",
-                RoomMode::Code => "Invalid or missing room code.",
-                RoomMode::Open => "Access denied.",
+            let (mode, message) = match room.mode {
+                RoomMode::Locked => ("locked", "Room is currently locked."),
+                RoomMode::Code => ("code", "Invalid or missing room code."),
+                RoomMode::Open => ("open", "Access denied."),
             };
+            if room.should_alert(&format!("run-blocked:{mode}"), RUN_ALERT_COOLDOWN) {
+                send_ntfy_alert(
+                    state.http.clone(),
+                    state.ntfy.clone(),
+                    "DSA Room: Blocked Run",
+                    "high",
+                    "warning",
+                    format!("Blocked /run ({}) in mode={mode}", req.language),
+                );
+            }
             return Err((
                 StatusCode::FORBIDDEN,
                 Json(RunResponse {
                     output: message.to_string(),
                 }),
             ));
+        }
+
+        if room.should_alert(&format!("run-ok:{}", req.language), RUN_ALERT_COOLDOWN) {
+            send_ntfy_alert(
+                state.http.clone(),
+                state.ntfy.clone(),
+                "DSA Room: Remote Run",
+                "default",
+                "computer",
+                format!(
+                    "Remote /run executed ({}, {} in room)",
+                    req.language,
+                    room.peers.len()
+                ),
+            );
         }
     }
 
@@ -593,6 +718,25 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                     .insert(peer_id.clone(), (clean_name.clone(), tx.clone()));
                                 joined = true;
 
+                                let peer_count = room.peers.len();
+                                let mode = room.mode;
+                                let alert_text = if room.should_alert(
+                                    &format!("join:{}", clean_name.to_lowercase()),
+                                    JOIN_ALERT_COOLDOWN,
+                                ) {
+                                    let role_tag = if state.co_leads.contains(&clean_name.to_lowercase()) {
+                                        " [co-lead]"
+                                    } else {
+                                        ""
+                                    };
+                                    Some(format!(
+                                        "{clean_name}{role_tag} joined (mode={}, {peer_count} in room)",
+                                        mode_label(mode)
+                                    ))
+                                } else {
+                                    None
+                                };
+
                                 let joined_msg = serde_json::json!({
                                     "type": "peer-joined",
                                     "peer": { "id": peer_id, "username": clean_name }
@@ -627,7 +771,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                     .to_string(),
                                 ];
 
-                                Ok((welcome, joined_msg, stale_left_msgs, role_msgs))
+                                Ok((welcome, joined_msg, stale_left_msgs, role_msgs, alert_text))
                             }
                         };
 
@@ -643,7 +787,17 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                 let _ = tx.send(Message::Close(None));
                                 break;
                             }
-                            Ok((welcome, joined_msg, stale_left_msgs, role_msgs)) => {
+                            Ok((welcome, joined_msg, stale_left_msgs, role_msgs, alert_text)) => {
+                                if let Some(text) = alert_text {
+                                    send_ntfy_alert(
+                                        state.http.clone(),
+                                        state.ntfy.clone(),
+                                        "DSA Room: Join",
+                                        "default",
+                                        "wave",
+                                        text,
+                                    );
+                                }
                                 {
                                     let room = state.room.read().await;
                                     for m in stale_left_msgs {
