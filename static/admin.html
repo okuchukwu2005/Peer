@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DSA Room — Admin</title>
+  <style>
+    :root {
+      --bg: #0d1017;
+      --panel: #151923;
+      --panel-2: #1c2230;
+      --border: #2a3142;
+      --text: #e6ebf5;
+      --muted: #8f9bb3;
+      --accent: #5b8cff;
+      --green: #2ecc71;
+      --amber: #f5b942;
+      --danger: #e53935;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, sans-serif;
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 20px 14px;
+    }
+    .wrap {
+      width: 100%;
+      max-width: 680px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 16px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .brand { font-weight: 700; font-size: 16px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card h2 {
+      margin: 0;
+      font-size: 14px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    button, input {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 8px 12px;
+      font-size: 14px;
+    }
+    button { cursor: pointer; font-weight: 500; }
+    button:hover { border-color: #46526e; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.warn { background: var(--amber); border-color: var(--amber); color: #11141d; font-weight: 600; }
+    button.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    input { flex: 1; min-width: 140px; outline: none; }
+    input:focus { border-color: var(--accent); }
+
+    .mode-group {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+    .mode-btn {
+      padding: 10px 8px;
+      text-align: center;
+      font-weight: 600;
+      border-radius: 8px;
+    }
+    .mode-btn.active[data-mode="open"] { background: var(--green); border-color: var(--green); color: #0b140e; }
+    .mode-btn.active[data-mode="code"] { background: var(--amber); border-color: var(--amber); color: #171204; }
+    .mode-btn.active[data-mode="locked"] { background: var(--danger); border-color: var(--danger); color: #fff; }
+
+    .pill-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      font-size: 13px;
+    }
+    .status-msg {
+      font-size: 13px;
+      color: var(--muted);
+      min-height: 18px;
+    }
+    .status-msg.err { color: #ff6b6b; }
+    .status-msg.ok { color: var(--green); }
+    .code-display {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      letter-spacing: 0.12em;
+      font-weight: 700;
+      font-size: 16px;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- Login View -->
+    <form id="loginCard" class="card">
+      <h2 style="color:var(--text);font-size:17px;text-transform:none;">DSA Room — Admin Login</h2>
+      <div class="row">
+        <input id="adminPassInput" type="password" placeholder="Admin password" required autofocus />
+        <button type="submit" class="primary">Unlock</button>
+      </div>
+      <div id="loginMsg" class="status-msg"></div>
+    </form>
+
+    <!-- Dashboard View -->
+    <div id="dash" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <header>
+        <div class="brand">DSA Room Admin</div>
+        <div class="row">
+          <button id="refreshBtn">Refresh</button>
+          <button id="logoutBtn">Sign Out</button>
+        </div>
+      </header>
+
+      <div id="dashMsg" class="status-msg"></div>
+
+      <!-- Room Mode -->
+      <section class="card">
+        <h2>Room Access Mode</h2>
+        <div class="mode-group">
+          <button class="mode-btn" data-mode="open">Open</button>
+          <button class="mode-btn" data-mode="code">Code Required</button>
+          <button class="mode-btn" data-mode="locked">Locked</button>
+        </div>
+        <div class="status-msg" id="modeHint"></div>
+      </section>
+
+      <!-- Room Code -->
+      <section class="card">
+        <h2>Room Code</h2>
+        <div class="row">
+          <input id="roomCodeInput" class="code-display" placeholder="e.g. K7M9PX" maxlength="20" />
+          <button type="button" id="genCodeBtn">Generate</button>
+          <button type="button" id="saveCodeBtn" class="primary">Apply</button>
+        </div>
+        <div class="status-msg">Active code: <strong id="activeCodeLabel">—</strong></div>
+      </section>
+
+      <!-- Session Controls -->
+      <section class="card">
+        <h2>Session Controls</h2>
+        <div class="row">
+          <button id="resetRoomBtn" class="warn">Reset Room (Clear Code & Board)</button>
+          <button id="kickAllBtn" class="danger">Kick All Participants</button>
+        </div>
+      </section>
+
+      <!-- Active Participants -->
+      <section class="card">
+        <h2>In Room Now (<span id="peerCount">0</span>)</h2>
+        <div id="peerList" class="pill-list">
+          <span class="status-msg">No one connected.</span>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const PASS_KEY = "dsa_admin_pass";
+    let adminPass = sessionStorage.getItem(PASS_KEY) || "";
+    let currentState = null;
+
+    const loginCard = document.getElementById("loginCard");
+    const adminPassInput = document.getElementById("adminPassInput");
+    const loginMsg = document.getElementById("loginMsg");
+    const dash = document.getElementById("dash");
+    const dashMsg = document.getElementById("dashMsg");
+    const modeHint = document.getElementById("modeHint");
+    const roomCodeInput = document.getElementById("roomCodeInput");
+    const activeCodeLabel = document.getElementById("activeCodeLabel");
+    const peerCount = document.getElementById("peerCount");
+    const peerList = document.getElementById("peerList");
+
+    function setMsg(el, text, kind = "") {
+      el.textContent = text;
+      el.className = "status-msg" + (kind ? " " + kind : "");
+    }
+
+    async function api(path, options = {}) {
+      const res = await fetch(path, {
+        ...options,
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${adminPass}`,
+          ...(options.headers || {})
+        }
+      });
+      if (res.status === 401) {
+        sessionStorage.removeItem(PASS_KEY);
+        adminPass = "";
+        showLogin("Invalid password or session expired.");
+        throw new Error("Unauthorized");
+      }
+      if (!res.ok) {
+        const txt = await res.text();
+        throw new Error(txt || `HTTP ${res.status}`);
+      }
+      return res.json();
+    }
+
+    function showLogin(msg = "") {
+      loginCard.classList.remove("hidden");
+      dash.classList.add("hidden");
+      if (msg) setMsg(loginMsg, msg, "err");
+    }
+
+    function showDash() {
+      loginCard.classList.add("hidden");
+      dash.classList.remove("hidden");
+      setMsg(loginMsg, "");
+    }
+
+    function renderState(s) {
+      currentState = s;
+      document.querySelectorAll(".mode-btn").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.mode === s.mode);
+      });
+
+      if (s.mode === "open") modeHint.textContent = "Anyone with the link can join directly (no code needed).";
+      else if (s.mode === "code") modeHint.textContent = "Users must enter the active room code to join or run remote code.";
+      else modeHint.textContent = "Room is closed. New joins and remote runs are blocked.";
+
+      activeCodeLabel.textContent = s.room_code || "(none set)";
+      if (!roomCodeInput.value && s.room_code) roomCodeInput.value = s.room_code;
+
+      const peers = Array.isArray(s.peers) ? s.peers : [];
+      peerCount.textContent = String(peers.length);
+      if (peers.length === 0) {
+        peerList.innerHTML = `<span class="status-msg">No one connected.</span>`;
+      } else {
+        peerList.innerHTML = peers
+          .map(p => `<span class="pill">${String(p.username).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]))}</span>`)
+          .join("");
+      }
+    }
+
+    async function loadState() {
+      const s = await api("/api/admin/state");
+      renderState(s);
+    }
+
+    function generateCode(len = 6) {
+      const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+      const buf = new Uint8Array(len);
+      crypto.getRandomValues(buf);
+      return Array.from(buf, b => chars[b % chars.length]).join("");
+    }
+
+    loginCard.onsubmit = async e => {
+      e.preventDefault();
+      adminPass = adminPassInput.value;
+      setMsg(loginMsg, "Checking...");
+      try {
+        await loadState();
+        sessionStorage.setItem(PASS_KEY, adminPass);
+        showDash();
+        setMsg(dashMsg, "Signed in.", "ok");
+      } catch (err) {
+        if (err.message !== "Unauthorized") setMsg(loginMsg, err.message, "err");
+      }
+    };
+
+    document.getElementById("logoutBtn").onclick = () => {
+      sessionStorage.removeItem(PASS_KEY);
+      adminPass = "";
+      adminPassInput.value = "";
+      showLogin();
+    };
+
+    document.getElementById("refreshBtn").onclick = async () => {
+      try {
+        await loadState();
+        setMsg(dashMsg, "State refreshed.", "ok");
+      } catch (err) {
+        setMsg(dashMsg, err.message, "err");
+      }
+    };
+
+    document.querySelectorAll(".mode-btn").forEach(btn => {
+      btn.onclick = async () => {
+        const mode = btn.dataset.mode;
+        try {
+          const s = await api("/api/admin/mode", {
+            method: "POST",
+            body: JSON.stringify({ mode })
+          });
+          renderState(s);
+          setMsg(dashMsg, `Mode set to "${mode}".`, "ok");
+        } catch (err) {
+          setMsg(dashMsg, err.message, "err");
+        }
+      };
+    });
+
+    document.getElementById("genCodeBtn").onclick = () => {
+      roomCodeInput.value = generateCode(6);
+    };
+
+    document.getElementById("saveCodeBtn").onclick = async () => {
+      const code = roomCodeInput.value.trim().toUpperCase();
+      if (!code) return setMsg(dashMsg, "Enter or generate a code first.", "err");
+      try {
+        const s = await api("/api/admin/code", {
+          method: "POST",
+          body: JSON.stringify({ room_code: code })
+        });
+        renderState(s);
+        setMsg(dashMsg, `Room code updated to ${code}.`, "ok");
+      } catch (err) {
+        setMsg(dashMsg, err.message, "err");
+      }
+    };
+
+    document.getElementById("resetRoomBtn").onclick = async () => {
+      if (!confirm("Clear the editor code, drawing board, and last output for everyone?")) return;
+      try {
+        const s = await api("/api/admin/reset", { method: "POST" });
+        renderState(s);
+        setMsg(dashMsg, "Room reset.", "ok");
+      } catch (err) {
+        setMsg(dashMsg, err.message, "err");
+      }
+    };
+
+    document.getElementById("kickAllBtn").onclick = async () => {
+      if (!confirm("Disconnect everyone currently in the room?")) return;
+      try {
+        const s = await api("/api/admin/kick-all", { method: "POST" });
+        renderState(s);
+        setMsg(dashMsg, "All participants disconnected.", "ok");
+      } catch (err) {
+        setMsg(dashMsg, err.message, "err");
+      }
+    };
+
+    if (adminPass) {
+      loadState().then(showDash).catch(() => {});
+    }
+  </script>
+</body>
+</html>

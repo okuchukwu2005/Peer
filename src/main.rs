@@ -3,7 +3,7 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         State,
     },
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{Html, IntoResponse},
     routing::{get, post},
     Json, Router,
@@ -16,6 +16,19 @@ use uuid::Uuid;
 
 type Tx = mpsc::UnboundedSender<Message>;
 
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum RoomMode {
+    Open,
+    Code,
+    Locked,
+}
+
+impl Default for RoomMode {
+    fn default() -> Self {
+        RoomMode::Open
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 struct PeerInfo {
@@ -32,12 +45,57 @@ struct RoomState {
     language: String,
     strokes: Vec<serde_json::Value>,
     last_output: Option<serde_json::Value>,
+    mode: RoomMode,
+    room_code: Option<String>,
+}
+
+impl RoomState {
+    fn peer_list(&self) -> Vec<PeerInfo> {
+        self.peers
+            .iter()
+            .map(|(id, (username, _))| PeerInfo {
+                id: id.clone(),
+                username: username.clone(),
+            })
+            .collect()
+    }
+
+    fn admin_snapshot(&self) -> AdminStateResponse {
+        AdminStateResponse {
+            mode: self.mode,
+            room_code: self.room_code.clone(),
+            peers: self.peer_list(),
+        }
+    }
 }
 
 #[derive(Clone, Default)]
 struct AppState {
     room: Arc<RwLock<RoomState>>,
     http: reqwest::Client,
+    admin_password: Option<String>,
+}
+
+#[derive(Serialize)]
+struct PublicStatusResponse {
+    mode: RoomMode,
+}
+
+#[derive(Serialize)]
+struct AdminStateResponse {
+    mode: RoomMode,
+    room_code: Option<String>,
+    peers: Vec<PeerInfo>,
+}
+
+#[derive(Deserialize)]
+struct ModeRequest {
+    mode: RoomMode,
+}
+
+#[derive(Deserialize)]
+struct CodeRequest {
+    room_code: String,
 }
 
 #[derive(Deserialize)]
@@ -46,6 +104,8 @@ struct RunRequest {
     code: String,
     #[serde(default)]
     stdin: String,
+    #[serde(default)]
+    room_code: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -61,7 +121,11 @@ enum SignalMessage {
     #[serde(rename = "clear-draw")]
     ClearDraw,
     #[serde(rename = "join")]
-    Join { username: String },
+    Join {
+        username: String,
+        #[serde(default)]
+        room_code: Option<String>,
+    },
     #[serde(rename = "chat")]
     Chat {
         from: String,
@@ -100,34 +164,52 @@ enum SignalMessage {
     },
 }
 
+fn starter_code() -> String {
+    "// Tutor starts with editor control.\nfunction twoSum(nums, target) {\n  const map = new Map();\n  for (let i = 0; i < nums.length; i++) {\n    const need = target - nums[i];\n    if (map.has(need)) return [map.get(need), i];\n    map.set(nums[i], i);\n  }\n}\nconsole.log(twoSum([2, 7, 11, 15], 9));\n".to_string()
+}
+
 #[tokio::main]
-
-
 async fn main() {
-
-	dotenvy::dotenv().ok();
+    dotenvy::dotenv().ok();
 
     tracing_subscriber::fmt::init();
+
+    let admin_password = std::env::var("ADMIN_PASSWORD")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if admin_password.is_none() {
+        tracing::warn!("ADMIN_PASSWORD is not set; /api/admin/* endpoints will return 401.");
+    }
+
     let state = AppState {
         room: Arc::new(RwLock::new(RoomState::default())),
         http: reqwest::Client::new(),
+        admin_password,
     };
 
     {
         let mut room = state.room.write().await;
         room.language = "javascript".to_string();
-        room.code = "// Tutor starts with editor control.\nfunction twoSum(nums, target) {\n  const map = new Map();\n  for (let i = 0; i < nums.length; i++) {\n    const need = target - nums[i];\n    if (map.has(need)) return [map.get(need), i];\n    map.set(nums[i], i);\n  }\n}\nconsole.log(twoSum([2, 7, 11, 15], 9));\n".to_string();
+        room.code = starter_code();
     }
 
     let app = Router::new()
         .route("/", get(index))
+        .route("/admin", get(admin_page))
+        .route("/api/status", get(public_status))
+        .route("/api/admin/state", get(admin_state))
+        .route("/api/admin/mode", post(admin_set_mode))
+        .route("/api/admin/code", post(admin_set_code))
+        .route("/api/admin/reset", post(admin_reset_room))
+        .route("/api/admin/kick-all", post(admin_kick_all))
         .route("/ws", get(ws_handler))
         .route("/run", post(run_handler))
         .with_state(state);
 
     let port = std::env::var("PORT").unwrap_or_else(|_| "3000".to_string());
     let addr = format!("0.0.0.0:{port}");
-    
 
     tracing::info!("DSA Room running at http://{}", addr);
 
@@ -139,10 +221,166 @@ async fn index() -> impl IntoResponse {
     Html(include_str!("../static/index.html"))
 }
 
+async fn admin_page() -> impl IntoResponse {
+    Html(include_str!("../static/admin.html"))
+}
+
+async fn public_status(State(state): State<AppState>) -> Json<PublicStatusResponse> {
+    let room = state.room.read().await;
+    Json(PublicStatusResponse { mode: room.mode })
+}
+
+fn check_admin_auth(headers: &HeaderMap, state: &AppState) -> Result<(), StatusCode> {
+    let Some(expected) = state.admin_password.as_deref() else {
+        return Err(StatusCode::UNAUTHORIZED);
+    };
+
+    let provided = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(str::trim);
+
+    if provided == Some(expected) {
+        Ok(())
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
+}
+
+async fn admin_state(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<AdminStateResponse>, StatusCode> {
+    check_admin_auth(&headers, &state)?;
+    let room = state.room.read().await;
+    Ok(Json(room.admin_snapshot()))
+}
+
+async fn admin_set_mode(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ModeRequest>,
+) -> Result<Json<AdminStateResponse>, StatusCode> {
+    check_admin_auth(&headers, &state)?;
+    let room = state.room.write().await;
+    let mut room = room;
+    room.mode = req.mode;
+    let snapshot = room.admin_snapshot();
+    broadcast(
+        &room,
+        serde_json::json!({ "type": "room-mode", "mode": room.mode }).to_string(),
+    )
+    .await;
+    Ok(Json(snapshot))
+}
+
+async fn admin_set_code(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CodeRequest>,
+) -> Result<Json<AdminStateResponse>, (StatusCode, String)> {
+    if let Err(status) = check_admin_auth(&headers, &state) {
+        return Err((status, "Unauthorized".to_string()));
+    }
+    let cleaned = req.room_code.trim().to_uppercase();
+    if cleaned.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "Room code cannot be empty.".to_string()));
+    }
+    let mut room = state.room.write().await;
+    room.room_code = Some(cleaned);
+    Ok(Json(room.admin_snapshot()))
+}
+
+async fn admin_reset_room(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<AdminStateResponse>, StatusCode> {
+    check_admin_auth(&headers, &state)?;
+    let mut room = state.room.write().await;
+    room.code = starter_code();
+    room.language = "javascript".to_string();
+    room.strokes.clear();
+    room.last_output = None;
+
+    let snapshot = room.admin_snapshot();
+    broadcast(
+        &room,
+        serde_json::json!({
+            "type": "room-reset",
+            "code": room.code,
+            "language": room.language
+        })
+        .to_string(),
+    )
+    .await;
+    Ok(Json(snapshot))
+}
+
+async fn admin_kick_all(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<AdminStateResponse>, StatusCode> {
+    check_admin_auth(&headers, &state)?;
+    let mut room = state.room.write().await;
+    let kick_msg = Message::Text(
+        serde_json::json!({
+            "type": "kicked",
+            "reason": "Session ended by admin."
+        })
+        .to_string(),
+    );
+    for (_, tx) in room.peers.values() {
+        let _ = tx.send(kick_msg.clone());
+        let _ = tx.send(Message::Close(None));
+    }
+    room.peers.clear();
+    room.tutor_id = None;
+    room.driver_id = None;
+    Ok(Json(room.admin_snapshot()))
+}
+
+fn code_matches(room: &RoomState, supplied: Option<&str>) -> bool {
+    match room.mode {
+        RoomMode::Open => true,
+        RoomMode::Locked => false,
+        RoomMode::Code => {
+            let Some(expected) = room.room_code.as_deref() else {
+                return false;
+            };
+            let given = supplied.unwrap_or("").trim();
+            !given.is_empty() && given.eq_ignore_ascii_case(expected)
+        }
+    }
+}
+
 async fn run_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<RunRequest>,
 ) -> Result<Json<RunResponse>, (StatusCode, Json<RunResponse>)> {
+    let header_code = headers
+        .get("x-room-code")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let supplied_code = req.room_code.as_deref().or(header_code.as_deref());
+
+    {
+        let room = state.room.read().await;
+        if !code_matches(&room, supplied_code) {
+            let message = match room.mode {
+                RoomMode::Locked => "Room is currently locked.",
+                RoomMode::Code => "Invalid or missing room code.",
+                RoomMode::Open => "Access denied.",
+            };
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(RunResponse {
+                    output: message.to_string(),
+                }),
+            ));
+        }
+    }
 
     let compiler = match req.language.as_str() {
         "c" => "gcc-15",
@@ -157,7 +395,6 @@ async fn run_handler(
             ));
         }
     };
-
 
     let api_key = match std::env::var("ONLINECOMPILER_API_KEY") {
         Ok(k) if !k.trim().is_empty() => k,
@@ -209,9 +446,8 @@ async fn run_handler(
         ));
     }
 
-    let parsed: serde_json::Value = serde_json::from_str(&body_text).unwrap_or_else(|_| {
-        serde_json::json!({ "output": body_text })
-    });
+    let parsed: serde_json::Value = serde_json::from_str(&body_text)
+        .unwrap_or_else(|_| serde_json::json!({ "output": body_text }));
 
     let output = parsed
         .get("output")
@@ -283,7 +519,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 };
 
                 match msg {
-                    SignalMessage::Join { username } => {
+                    SignalMessage::Join { username, room_code } => {
                         let clean_name = {
                             let trimmed = username.trim();
                             if trimmed.is_empty() {
@@ -293,118 +529,134 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             }
                         };
 
-                        let (welcome, joined_msg, stale_left_msgs, role_msgs) = {
+                        let join_result = {
                             let mut room = state.room.write().await;
 
-                            // 1. Evict previous sessions with the same username (case-insensitive)
-                            let target_lower = clean_name.to_lowercase();
-                            let stale_ids: Vec<String> = room
-                                .peers
-                                .iter()
-                                .filter(|(id, (name, _))| {
-                                    *id != &peer_id && name.to_lowercase() == target_lower
-                                })
-                                .map(|(id, _)| id.clone())
-                                .collect();
-
-                            let mut stale_left_msgs = Vec::new();
-                            for old_id in stale_ids {
-                                room.peers.remove(&old_id);
-                                stale_left_msgs.push(
-                                    serde_json::json!({
-                                        "type": "peer-left",
-                                        "peer_id": old_id
+                            if !code_matches(&room, room_code.as_deref()) {
+                                let reason = match room.mode {
+                                    RoomMode::Locked => "Room is currently locked.",
+                                    RoomMode::Code => "Invalid or missing room code.",
+                                    RoomMode::Open => "Access denied.",
+                                };
+                                Err(reason.to_string())
+                            } else {
+                                // 1. Evict previous sessions with the same username (case-insensitive)
+                                let target_lower = clean_name.to_lowercase();
+                                let stale_ids: Vec<String> = room
+                                    .peers
+                                    .iter()
+                                    .filter(|(id, (name, _))| {
+                                        *id != &peer_id && name.to_lowercase() == target_lower
                                     })
-                                    .to_string(),
-                                );
-                                if room.tutor_id.as_deref() == Some(old_id.as_str()) {
-                                    room.tutor_id = None;
-                                }
-                                if room.driver_id.as_deref() == Some(old_id.as_str()) {
-                                    room.driver_id = None;
-                                }
-                            }
+                                    .map(|(id, _)| id.clone())
+                                    .collect();
 
-                            // 2. Ensure tutor/driver point to active peers
-                            if let Some(ref tid) = room.tutor_id {
-                                if !room.peers.contains_key(tid) {
-                                    room.tutor_id = None;
+                                let mut stale_left_msgs = Vec::new();
+                                for old_id in stale_ids {
+                                    room.peers.remove(&old_id);
+                                    stale_left_msgs.push(
+                                        serde_json::json!({
+                                            "type": "peer-left",
+                                            "peer_id": old_id
+                                        })
+                                        .to_string(),
+                                    );
+                                    if room.tutor_id.as_deref() == Some(old_id.as_str()) {
+                                        room.tutor_id = None;
+                                    }
+                                    if room.driver_id.as_deref() == Some(old_id.as_str()) {
+                                        room.driver_id = None;
+                                    }
                                 }
-                            }
-                            if room.tutor_id.is_none() {
-                                room.tutor_id = Some(peer_id.clone());
-                            }
-                            if let Some(ref did) = room.driver_id {
-                                if !room.peers.contains_key(did) {
+
+                                // 2. Ensure tutor/driver point to active peers
+                                if let Some(ref tid) = room.tutor_id {
+                                    if !room.peers.contains_key(tid) {
+                                        room.tutor_id = None;
+                                    }
+                                }
+                                if room.tutor_id.is_none() {
+                                    room.tutor_id = Some(peer_id.clone());
+                                }
+                                if let Some(ref did) = room.driver_id {
+                                    if !room.peers.contains_key(did) {
+                                        room.driver_id = room.tutor_id.clone();
+                                    }
+                                }
+                                if room.driver_id.is_none() {
                                     room.driver_id = room.tutor_id.clone();
                                 }
+
+                                let existing_peers = room.peer_list();
+
+                                room.peers
+                                    .insert(peer_id.clone(), (clean_name.clone(), tx.clone()));
+                                joined = true;
+
+                                let joined_msg = serde_json::json!({
+                                    "type": "peer-joined",
+                                    "peer": { "id": peer_id, "username": clean_name }
+                                })
+                                .to_string();
+
+                                let welcome = serde_json::json!({
+                                    "type": "welcome",
+                                    "peer_id": peer_id,
+                                    "username": clean_name,
+                                    "peers": existing_peers,
+                                    "tutor_id": room.tutor_id,
+                                    "driver_id": room.driver_id,
+                                    "code": room.code,
+                                    "language": room.language,
+                                    "strokes": room.strokes,
+                                    "last_output": room.last_output,
+                                    "mode": room.mode
+                                })
+                                .to_string();
+
+                                let role_msgs = vec![
+                                    serde_json::json!({
+                                        "type": "tutor-changed",
+                                        "tutor_id": room.tutor_id
+                                    })
+                                    .to_string(),
+                                    serde_json::json!({
+                                        "type": "driver-changed",
+                                        "driver_id": room.driver_id
+                                    })
+                                    .to_string(),
+                                ];
+
+                                Ok((welcome, joined_msg, stale_left_msgs, role_msgs))
                             }
-                            if room.driver_id.is_none() {
-                                room.driver_id = room.tutor_id.clone();
-                            }
-
-                            let existing_peers: Vec<PeerInfo> = room
-                                .peers
-                                .iter()
-                                .map(|(id, (name, _))| PeerInfo {
-                                    id: id.clone(),
-                                    username: name.clone(),
-                                })
-                                .collect();
-
-                            room.peers
-                                .insert(peer_id.clone(), (clean_name.clone(), tx.clone()));
-                            joined = true;
-
-                            let joined_msg = serde_json::json!({
-                                "type": "peer-joined",
-                                "peer": { "id": peer_id, "username": clean_name }
-                            })
-                            .to_string();
-
-                            let welcome = serde_json::json!({
-                                "type": "welcome",
-                                "peer_id": peer_id,
-                                "username": clean_name,
-                                "peers": existing_peers,
-                                "tutor_id": room.tutor_id,
-                                "driver_id": room.driver_id,
-                                "code": room.code,
-                                "language": room.language,
-                                "strokes": room.strokes,
-                                "last_output": room.last_output
-                            })
-                            .to_string();
-                            
-
-                            let role_msgs = vec![
-                                serde_json::json!({
-                                    "type": "tutor-changed",
-                                    "tutor_id": room.tutor_id
-                                })
-                                .to_string(),
-                                serde_json::json!({
-                                    "type": "driver-changed",
-                                    "driver_id": room.driver_id
-                                })
-                                .to_string(),
-                            ];
-
-                            (welcome, joined_msg, stale_left_msgs, role_msgs)
                         };
 
-                        {
-                            let room = state.room.read().await;
-                            for m in stale_left_msgs {
-                                broadcast(&room, m).await;
+                        match join_result {
+                            Err(reason) => {
+                                let _ = tx.send(Message::Text(
+                                    serde_json::json!({
+                                        "type": "join-denied",
+                                        "reason": reason
+                                    })
+                                    .to_string(),
+                                ));
+                                let _ = tx.send(Message::Close(None));
+                                break;
                             }
-                            broadcast(&room, joined_msg).await;
-                            for m in role_msgs {
-                                broadcast(&room, m).await;
+                            Ok((welcome, joined_msg, stale_left_msgs, role_msgs)) => {
+                                {
+                                    let room = state.room.read().await;
+                                    for m in stale_left_msgs {
+                                        broadcast(&room, m).await;
+                                    }
+                                    broadcast(&room, joined_msg).await;
+                                    for m in role_msgs {
+                                        broadcast(&room, m).await;
+                                    }
+                                }
+                                let _ = tx.send(Message::Text(welcome));
                             }
                         }
-
-                        let _ = tx.send(Message::Text(welcome));
                     }
                     SignalMessage::Chat { from, text: body, timestamp } => {
                         let room = state.room.read().await;
@@ -472,7 +724,6 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             broadcast(&room, payload).await;
                         }
                     }
-
                     SignalMessage::DrawStroke { stroke } => {
                         let mut room = state.room.write().await;
                         room.strokes.push(stroke.clone());
@@ -489,8 +740,6 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         let payload = serde_json::json!({ "type": "clear-draw" }).to_string();
                         broadcast(&room, payload).await;
                     }
-                    
-
                     SignalMessage::RunOutput { by, language, output } => {
                         let mut room = state.room.write().await;
                         let sender_name = room
@@ -513,7 +762,6 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         .to_string();
                         broadcast(&room, payload).await;
                     }
-                    
                 }
             }
         }

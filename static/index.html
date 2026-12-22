@@ -312,6 +312,12 @@
       padding: 10px;
       font-size: 14px;
     }
+    .join-error {
+      font-size: 13px;
+      color: #ff6b6b;
+      min-height: 18px;
+    }
+    .hidden { display: none !important; }
   </style>
 </head>
 <body data-tab="code">
@@ -319,7 +325,9 @@
     <form class="join-card" id="joinForm">
       <h2 style="margin:0;font-size:18px;">Enter DSA Room</h2>
       <input id="usernameInput" placeholder="Username" required maxlength="24" autofocus />
-      <button type="submit" class="primary">Join</button>
+      <input id="roomCodeInput" class="hidden" placeholder="Room code" maxlength="20" autocomplete="off" />
+      <button type="submit" id="joinSubmitBtn" class="primary">Join</button>
+      <div id="joinError" class="join-error"></div>
     </form>
   </div>
 
@@ -396,6 +404,9 @@
     const peers = new Map();
 
     let ws = null, myId = null, myUsername = "", tutorId = null, driverId = null;
+    let roomMode = "open";
+    let roomCode = sessionStorage.getItem("dsa_room_code") || "";
+    let allowReconnect = true;
     let localStream = null, isMuted = false;
     let unreadCount = 0;
     let pyodidePromise = null, phpPromise = null;
@@ -409,6 +420,13 @@
       peers.clear();
       document.getElementById("audioContainer").innerHTML = "";
     }
+
+    const joinOverlay = document.getElementById("joinOverlay");
+    const joinForm = document.getElementById("joinForm");
+    const usernameInput = document.getElementById("usernameInput");
+    const roomCodeInput = document.getElementById("roomCodeInput");
+    const joinSubmitBtn = document.getElementById("joinSubmitBtn");
+    const joinError = document.getElementById("joinError");
 
     const rosterBar = document.getElementById("rosterBar");
     const wsStatus = document.getElementById("wsStatus");
@@ -487,6 +505,41 @@
       cmView.dispatch({
         effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(ro))
       });
+    }
+
+    function applyJoinModeUI(mode, errorText = "") {
+      roomMode = mode || "open";
+      joinError.textContent = errorText;
+
+      if (roomMode === "locked") {
+        usernameInput.classList.add("hidden");
+        roomCodeInput.classList.add("hidden");
+        joinSubmitBtn.disabled = true;
+        joinSubmitBtn.textContent = "Room Locked";
+        if (!errorText) joinError.textContent = "Room is currently locked.";
+      } else if (roomMode === "code") {
+        usernameInput.classList.remove("hidden");
+        roomCodeInput.classList.remove("hidden");
+        roomCodeInput.required = true;
+        if (roomCode && !roomCodeInput.value) roomCodeInput.value = roomCode;
+        joinSubmitBtn.disabled = false;
+        joinSubmitBtn.textContent = "Join";
+      } else {
+        usernameInput.classList.remove("hidden");
+        roomCodeInput.classList.add("hidden");
+        roomCodeInput.required = false;
+        joinSubmitBtn.disabled = false;
+        joinSubmitBtn.textContent = "Join";
+      }
+    }
+
+    async function refreshRoomStatus() {
+      try {
+        const res = await fetch("/api/status", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        applyJoinModeUI(data.mode || "open");
+      } catch {}
     }
 
     function isMobileView() {
@@ -633,6 +686,7 @@
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
       }
+      if (!allowReconnect) return;
       if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
         return;
       }
@@ -641,12 +695,18 @@
       ws = new WebSocket(`${proto}//${location.host}/ws`);
       ws.onopen = () => {
         wsStatus.textContent = "connected";
-        ws.send(JSON.stringify({ type: "join", username: myUsername }));
+        const payload = { type: "join", username: myUsername };
+        if (roomMode === "code" && roomCode) payload.room_code = roomCode;
+        ws.send(JSON.stringify(payload));
       };
       ws.onclose = () => {
+        ws = null;
+        if (!allowReconnect) {
+          wsStatus.textContent = "disconnected";
+          return;
+        }
         wsStatus.textContent = "reconnecting...";
         addMsg("", "Connection lost. Reconnecting...", { sys: true });
-        ws = null;
         if (!reconnectTimer) {
           reconnectTimer = setTimeout(() => {
             reconnectTimer = null;
@@ -656,9 +716,35 @@
       };
       ws.onmessage = async ev => {
         const d = JSON.parse(ev.data);
-        if (d.type === "welcome") {
+        if (d.type === "join-denied") {
+          allowReconnect = false;
+          cleanupConnections();
+          joinOverlay.style.display = "flex";
+          await refreshRoomStatus();
+          applyJoinModeUI(roomMode, d.reason || "Unable to join room.");
+        } else if (d.type === "kicked") {
+          allowReconnect = false;
+          cleanupConnections();
+          myId = null;
+          renderRoster();
+          joinOverlay.style.display = "flex";
+          await refreshRoomStatus();
+          applyJoinModeUI(roomMode, d.reason || "Disconnected by admin.");
+        } else if (d.type === "room-mode") {
+          roomMode = d.mode || "open";
+        } else if (d.type === "room-reset") {
+          strokes = [];
+          redrawAllStrokes();
+          const lang = SUPPORTED_LANGS.includes(d.language) ? d.language : "javascript";
+          langSelect.value = lang;
+          setEditorLang(lang);
+          setCode(d.code || "");
+          consoleOut.textContent = "// Room reset by admin.";
+          addMsg("", "Room was reset by admin.", { sys: true });
+        } else if (d.type === "welcome") {
           cleanupConnections();
           myId = d.peer_id; tutorId = d.tutor_id; driverId = d.driver_id;
+          roomMode = d.mode || roomMode;
           const lang = SUPPORTED_LANGS.includes(d.language) ? d.language : "javascript";
           langSelect.value = lang;
           setEditorLang(lang);
@@ -727,11 +813,25 @@
       };
     }
 
-    document.getElementById("joinForm").onsubmit = e => {
+    joinForm.onsubmit = e => {
       e.preventDefault();
-      myUsername = document.getElementById("usernameInput").value.trim();
+      if (roomMode === "locked") return;
+      myUsername = usernameInput.value.trim();
       if (!myUsername) return;
-      document.getElementById("joinOverlay").style.display = "none";
+      if (roomMode === "code") {
+        roomCode = roomCodeInput.value.trim().toUpperCase();
+        if (!roomCode) {
+          joinError.textContent = "Please enter the room code.";
+          return;
+        }
+        sessionStorage.setItem("dsa_room_code", roomCode);
+      } else {
+        roomCode = "";
+        sessionStorage.removeItem("dsa_room_code");
+      }
+      joinError.textContent = "";
+      allowReconnect = true;
+      joinOverlay.style.display = "none";
       connectWs();
       requestAnimationFrame(resizeCanvas);
     };
@@ -943,10 +1043,12 @@
     }
 
     async function runRemote(language, code) {
+      const headers = { "Content-Type": "application/json" };
+      if (roomCode) headers["x-room-code"] = roomCode;
       const res = await fetch("/run", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ language, code, stdin: "" })
+        headers,
+        body: JSON.stringify({ language, code, stdin: "", room_code: roomCode || undefined })
       });
       const data = await res.json();
       return data.output ?? "(no output)";
@@ -991,6 +1093,8 @@
       ws.send(JSON.stringify({ type: "chat", from: myUsername || "Anon", text, timestamp: Date.now() }));
       input.value = "";
     };
+
+    refreshRoomStatus();
   </script>
 </body>
 </html>
